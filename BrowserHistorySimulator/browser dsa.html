@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stack Browser — Wired to C (WebAssembly)</title>
+<style>
+  :root{
+    --ink:#1b1f23; --paper:#eef1f5; --chrome:#d7dce3; --line:#b9c2cd;
+    --accent:#2f6fed; --accent-dim:#dbe6fd;
+    --back-col:#e8622c; --back-dim:#fce3d6;
+    --fwd-col:#1a8f6b; --fwd-dim:#d8f0e8;
+    --mono:'JetBrains Mono','SFMono-Regular',Consolas,monospace;
+    --sans:'Inter','Segoe UI',sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--paper);font-family:var(--sans);color:var(--ink);padding:32px 16px 64px;}
+  .wrap{max-width:920px;margin:0 auto;}
+  header{margin-bottom:20px;}
+  .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:6px;}
+  h1{font-size:clamp(24px,4vw,34px);margin:0 0 6px;letter-spacing:-0.02em;}
+  .sub{color:#5b6472;font-size:14px;max-width:60ch;line-height:1.5;}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;background:#111;color:#7CFFB2;padding:4px 10px;border-radius:999px;margin-top:8px;}
+  .badge.loading{background:#5b6472;color:#fff;}
+  .badge .dot{width:6px;height:6px;border-radius:50%;background:currentColor;}
+
+  .browser{background:var(--chrome);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 40px -20px rgba(20,30,50,.25);}
+  .titlebar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:linear-gradient(180deg,#e4e8ee,#d7dce3);border-bottom:1px solid var(--line);}
+  .dot2{width:10px;height:10px;border-radius:50%;}
+  .dot2.r{background:#ec6a5e;} .dot2.y{background:#f4bf4f;} .dot2.g{background:#61c454;}
+
+  .navbar{display:flex;align-items:center;gap:10px;padding:12px 14px;background:#fff;border-bottom:1px solid var(--line);}
+  .navbtn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:16px;transition:transform .12s ease,background .12s ease,border-color .12s ease;color:var(--ink);}
+  .navbtn:hover:not(:disabled){background:var(--accent-dim);border-color:var(--accent);}
+  .navbtn:active:not(:disabled){transform:scale(.92);}
+  .navbtn:disabled{opacity:.3;cursor:not-allowed;}
+
+  .urlbar{flex:1;display:flex;align-items:center;gap:8px;background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:8px 14px;}
+  .urlbar input{flex:1;border:none;background:transparent;outline:none;font-family:var(--mono);font-size:13.5px;color:var(--ink);}
+  .go{border:none;background:var(--accent);color:#fff;font-family:var(--sans);font-weight:600;font-size:13px;padding:7px 16px;border-radius:999px;cursor:pointer;}
+  .go:disabled{opacity:.4;cursor:not-allowed;}
+
+  .viewport{padding:18px 14px 26px;background:#fff;}
+  .current-card{border:1px solid var(--accent);background:var(--accent-dim);border-radius:12px;padding:18px 20px;text-align:center;}
+  .current-card .tag{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin-bottom:6px;}
+  .current-card .url{font-family:var(--mono);font-size:20px;font-weight:600;}
+  .status{margin-top:10px;font-family:var(--mono);font-size:12.5px;color:#5b6472;min-height:16px;text-align:center;}
+
+  .stacks{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:22px;}
+  .stackpane{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--paper);min-height:200px;display:flex;flex-direction:column;}
+  .stackpane h3{margin:0 0 10px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;font-family:var(--mono);}
+  .stackpane.back h3{color:var(--back-col);}
+  .stackpane.fwd h3{color:var(--fwd-col);}
+  .stackbody{display:flex;flex-direction:column-reverse;gap:6px;flex:1;}
+  .card{font-family:var(--mono);font-size:12.5px;padding:9px 12px;border-radius:8px;border:1px solid transparent;}
+  .back .card{background:var(--back-dim);border-color:#f0b493;color:#7a3211;}
+  .fwd .card{background:var(--fwd-dim);border-color:#8fd2b9;color:#0e4f39;}
+  .empty{margin:auto;color:#96a0ac;font-size:12.5px;font-family:var(--mono);text-align:center;}
+
+  footer{margin-top:24px;font-size:12px;color:#8a93a0;font-family:var(--mono);text-align:center;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">DSA · Stack Implementation</div>
+    <h1>Stack Browser — wired to real C</h1>
+    <p class="sub">Every click below calls the actual <code>visitPage()</code>, <code>goBack()</code> and <code>goForward()</code> functions from our C source, compiled to WebAssembly with Emscripten.</p>
+    <div class="badge loading" id="wasmBadge"><span class="dot"></span> Loading WebAssembly module…</div>
+  </header>
+
+  <div class="browser">
+    <div class="titlebar"><span class="dot2 r"></span><span class="dot2 y"></span><span class="dot2 g"></span></div>
+    <div class="navbar">
+      <button class="navbtn" id="backBtn" title="Back" disabled>&#8592;</button>
+      <button class="navbtn" id="fwdBtn" title="Forward" disabled>&#8594;</button>
+      <div class="urlbar">
+        <span style="font-size:13px;color:#8a93a0;">https://</span>
+        <input id="urlInput" type="text" placeholder="type a page name, e.g. youtube.com" disabled />
+      </div>
+      <button class="go" id="visitBtn" disabled>Visit</button>
+    </div>
+
+    <div class="viewport">
+      <div class="current-card">
+        <div class="tag">Current Page</div>
+        <div class="url" id="currentUrl">home.com</div>
+      </div>
+      <div class="status" id="statusLine">Waiting for WebAssembly module to load…</div>
+
+      <div class="stacks">
+        <div class="stackpane back">
+          <h3>&#8592; Back Stack</h3>
+          <div class="stackbody" id="backStack"><div class="empty">(empty)</div></div>
+        </div>
+        <div class="stackpane fwd">
+          <h3>Forward Stack &#8594;</h3>
+          <div class="stackbody" id="fwdStack"><div class="empty">(empty)</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>Real C functions, compiled with emcc → running in-browser via WebAssembly</footer>
+</div>
+
+<!-- This is the glue file emcc generates: browser_history.js -->
+<script src="browser_history.js"></script>
+<script>
+  const currentUrlEl = document.getElementById('currentUrl');
+  const backStackEl  = document.getElementById('backStack');
+  const fwdStackEl   = document.getElementById('fwdStack');
+  const statusEl     = document.getElementById('statusLine');
+  const backBtn      = document.getElementById('backBtn');
+  const fwdBtn       = document.getElementById('fwdBtn');
+  const visitBtn     = document.getElementById('visitBtn');
+  const urlInput     = document.getElementById('urlInput');
+  const wasmBadge     = document.getElementById('wasmBadge');
+
+  let cVisitPage, cGoBack, cGoForward, cGetCurrentPage, cGetStatus, cGetBackStack, cGetForwardStack;
+
+  Module.onRuntimeInitialized = () => {
+    // wrap the C functions so they're callable like normal JS functions
+    cVisitPage       = Module.cwrap('visitPage', null, ['string']);
+    cGoBack           = Module.cwrap('goBack', null, []);
+    cGoForward        = Module.cwrap('goForward', null, []);
+    cGetCurrentPage   = Module.cwrap('getCurrentPage', 'string', []);
+    cGetStatus        = Module.cwrap('getStatus', 'string', []);
+    cGetBackStack     = Module.cwrap('getBackStack', 'string', []);
+    cGetForwardStack  = Module.cwrap('getForwardStack', 'string', []);
+
+    wasmBadge.textContent = '● Connected to compiled C (WebAssembly)';
+    wasmBadge.classList.remove('loading');
+
+    urlInput.disabled = false;
+    visitBtn.disabled = false;
+    render();
+  };
+
+  function renderStack(container, csv){
+    container.innerHTML = '';
+    if(!csv){ container.innerHTML = '<div class="empty">(empty)</div>'; return; }
+    csv.split(',').forEach((page, i) => {
+      const div = document.createElement('div');
+      div.className = 'card';
+      div.textContent = page;
+      container.appendChild(div);
+    });
+  }
+
+  function render(){
+    currentUrlEl.textContent = cGetCurrentPage();
+    statusEl.textContent = cGetStatus();
+    renderStack(backStackEl, cGetBackStack());
+    renderStack(fwdStackEl, cGetForwardStack());
+    backBtn.disabled = cGetBackStack() === '';
+    fwdBtn.disabled = cGetForwardStack() === '';
+  }
+
+  visitBtn.addEventListener('click', () => {
+    const url = urlInput.value.trim();
+    if(!url) return;
+    cVisitPage(url);
+    urlInput.value = '';
+    render();
+  });
+  urlInput.addEventListener('keydown', e => { if(e.key === 'Enter') visitBtn.click(); });
+  backBtn.addEventListener('click', () => { cGoBack(); render(); });
+  fwdBtn.addEventListener('click', () => { cGoForward(); render(); });
+</script>
+</body>
+</html>
